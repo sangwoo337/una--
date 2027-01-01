@@ -24,7 +24,6 @@ export function parseWorkReviewExcel(buffer: ArrayBuffer): { sheetName: string; 
   const ws = wb.Sheets[sheetName];
   const aoa = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
 
-  // 실제 첨부 양식 기준: 4행(인덱스 3) 헤더, 5행(인덱스 4)부터 데이터
   const headerRow = (aoa[3] || []).map((h) => String(h ?? '').trim());
   const missing = REQUIRED_HEADERS.filter((col) => !headerRow.includes(col));
   if (missing.length > 0) {
@@ -73,6 +72,5 @@ export function parseWorkReviewExcel(buffer: ArrayBuffer): { sheetName: string; 
   if (rows.length === 0) {
     throw new Error(`'${sheetName}' 시트 5행 이후에 유효한 작업 데이터가 없습니다.`);
   }
-
   return { sheetName, rows };
 }

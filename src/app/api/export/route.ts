@@ -1,12 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import * as XLSX from 'xlsx';
-import { createServerSupabase, createAdminSupabase } from '@/lib/supabase/server';
+import { createAdminSupabase } from '@/lib/supabase/server';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const supabase = createServerSupabase();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return NextResponse.json({ error: '로그인이 필요합니다.' }, { status: 401 });
-
   const cycleId = req.nextUrl.searchParams.get('cycleId');
   const admin = createAdminSupabase();
 
@@ -16,25 +14,24 @@ export async function GET(req: NextRequest) {
     const { data: openCycle } = await admin
       .from('collection_cycles')
       .select('id, title')
-      .eq('status', 'open')
       .order('created_at', { ascending: false })
       .limit(1)
-      .single();
+      .maybeSingle();
     if (!openCycle) return NextResponse.json({ error: '회차를 찾을 수 없습니다.' }, { status: 404 });
     targetCycleId = openCycle.id;
     cycleTitle = openCycle.title;
   } else {
-    const { data: c } = await admin.from('collection_cycles').select('title').eq('id', targetCycleId).single();
+    const { data: c } = await admin.from('collection_cycles').select('title').eq('id', targetCycleId).maybeSingle();
     if (c) cycleTitle = c.title;
   }
 
-  // 최신본(is_latest = true)만 조회
-  const { data: latestSubs } = await admin
+  const { data: subs } = await admin
     .from('submissions')
-    .select('id, user_id, version, file_name, row_count, s_risk_count, is_latest, uploaded_at')
-    .eq('cycle_id', targetCycleId);
+    .select('id, submitter_name, version, file_name, row_count, s_risk_count, is_latest, uploaded_at')
+    .eq('cycle_id', targetCycleId)
+    .order('uploaded_at', { ascending: false });
 
-  const latestIds = (latestSubs || []).filter((s) => s.is_latest).map((s) => s.id);
+  const latestIds = (subs || []).filter((s) => s.is_latest).map((s) => s.id);
   const { data: rows } = latestIds.length
     ? await admin.from('submission_rows').select('*').in('submission_id', latestIds)
     : { data: [] };
@@ -74,8 +71,9 @@ export async function GET(req: NextRequest) {
     return Object.entries(m).map(([항목, 건수]) => ({ 구분: key, 항목, 건수 }));
   };
 
-  const historyRows = (latestSubs || []).map((s) => ({
+  const historyRows = (subs || []).map((s) => ({
     상태: s.is_latest ? '최신본(반영)' : '대체됨(제외)',
+    제출자: s.submitter_name || '미지정',
     버전: `v${s.version}`,
     파일명: s.file_name,
     건수: s.row_count,

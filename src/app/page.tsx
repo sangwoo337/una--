@@ -1,53 +1,40 @@
 'use client';
 
-import { useEffect, useState, useMemo } from 'react';
-import { useRouter } from 'next/navigation';
-import { createClient } from '@/lib/supabase/client';
+import { useEffect, useState } from 'react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
-import { UploadCloud, Download, LogOut, ShieldCheck, AlertTriangle, Activity, FileSpreadsheet, Users } from 'lucide-react';
+import { UploadCloud, Download, ShieldCheck, AlertTriangle, Activity, FileSpreadsheet, Users, Lock, RefreshCw } from 'lucide-react';
 import type { WorkRow } from '@/lib/types';
 
 interface Cycle { id: string; title: string; cutoff_date: string; status: string; closed_at: string | null; }
-interface Sub { id: string; cycle_id: string; user_id: string; version: number; file_name: string; row_count: number; s_risk_count: number; is_latest: boolean; uploaded_at: string; }
+interface Sub { id: string; cycle_id: string; submitter_name: string; version: number; file_name: string; row_count: number; s_risk_count: number; is_latest: boolean; uploaded_at: string; }
 
 const SAFETY_COLORS: Record<string, string> = { S: '#e11d48', A: '#f59e0b', B: '#8b5cf6', C2: '#4f46e5', C1: '#10b981' };
 
 export default function DashboardPage() {
-  const router = useRouter();
-  const supabase = useMemo(() => createClient(), []);
-  const [userName, setUserName] = useState('');
+  const [submitterName, setSubmitterName] = useState('');
   const [cycles, setCycles] = useState<Cycle[]>([]);
   const [selectedCycleId, setSelectedCycleId] = useState('');
   const [subs, setSubs] = useState<Sub[]>([]);
   const [rows, setRows] = useState<WorkRow[]>([]);
   const [uploading, setUploading] = useState(false);
-  const [uploadMsg, setUploadMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [search, setSearch] = useState('');
 
   async function loadAll(cycleIdOverride?: string) {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) { router.push('/login'); return; }
-    const { data: profile } = await supabase.from('profiles').select('name').eq('id', user.id).single();
-    setUserName(profile?.name || user.email || '');
-
-    const { data: cycleList } = await supabase.from('collection_cycles').select('*').order('created_at', { ascending: false });
-    const list = (cycleList || []) as Cycle[];
-    setCycles(list);
-
-    const activeId = cycleIdOverride || selectedCycleId || list[0]?.id || '';
-    if (!activeId) return;
-    setSelectedCycleId(activeId);
-
-    const { data: subList } = await supabase.from('submissions').select('*').eq('cycle_id', activeId).order('uploaded_at', { ascending: false });
-    const sList = (subList || []) as Sub[];
-    setSubs(sList);
-
-    const latestIds = sList.filter((s) => s.is_latest).map((s) => s.id);
-    if (latestIds.length) {
-      const { data: rowData } = await supabase.from('submission_rows').select('*').in('submission_id', latestIds);
-      setRows((rowData || []) as WorkRow[]);
-    } else {
-      setRows([]);
+    try {
+      const qs = cycleIdOverride ? `?cycleId=${encodeURIComponent(cycleIdOverride)}` : '';
+      const res = await fetch(`/api/data${qs}`, { cache: 'no-store' });
+      const json = await res.json();
+      if (!res.ok) {
+        setMsg({ ok: false, text: json.error || '데이터 조회 실패' });
+        return;
+      }
+      setCycles(json.cycles || []);
+      setSelectedCycleId(json.activeCycleId || '');
+      setSubs(json.submissions || []);
+      setRows(json.rows || []);
+    } catch {
+      setMsg({ ok: false, text: '서버 연결에 실패했습니다.' });
     }
   }
 
@@ -56,23 +43,37 @@ export default function DashboardPage() {
   async function handleFileUpload(file: File | undefined) {
     if (!file) return;
     setUploading(true);
-    setUploadMsg(null);
+    setMsg(null);
     const fd = new FormData();
     fd.append('file', file);
-    const res = await fetch('/api/upload', { method: 'POST', body: fd });
-    const json = await res.json();
-    if (!res.ok) {
-      setUploadMsg({ ok: false, text: json.error || '업로드 실패' });
-    } else {
-      setUploadMsg({ ok: true, text: `${json.rowCount}건 반영 완료 (v${json.version}${json.replacedPrevious ? ', 이전 제출본 대체됨' : ''})` });
-      await loadAll();
+    if (submitterName.trim()) fd.append('submitterName', submitterName.trim());
+
+    try {
+      const res = await fetch('/api/upload', { method: 'POST', body: fd });
+      const json = await res.json();
+      if (!res.ok) {
+        setMsg({ ok: false, text: json.error || '업로드 실패' });
+      } else {
+        setSubmitterName(json.submitterName || submitterName);
+        setMsg({
+          ok: true,
+          text: `${json.submitterName}님 v${json.version} 업로드 완료 (${json.rowCount}건${json.replacedPrevious ? ' · 이전 제출본 대체됨' : ''})`,
+        });
+        await loadAll();
+      }
+    } catch {
+      setMsg({ ok: false, text: '업로드 중 오류가 발생했습니다.' });
     }
     setUploading(false);
   }
 
-  async function handleLogout() {
-    await supabase.auth.signOut();
-    router.push('/login');
+  async function handleCloseCycle() {
+    const res = await fetch('/api/cron/close-cycle', { method: 'POST' });
+    const json = await res.json();
+    if (res.ok) {
+      setMsg({ ok: true, text: `회차 마감 완료! 새 회차(${json.openedCycle})가 열렸습니다.` });
+      await loadAll();
+    }
   }
 
   const latestSubs = subs.filter((s) => s.is_latest);
@@ -99,36 +100,50 @@ export default function DashboardPage() {
             <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center"><ShieldCheck className="w-5 h-5" /></div>
             <div>
               <div className="font-bold text-slate-900 text-sm sm:text-base">UNA 작업심의 취합 허브</div>
-              <div className="text-xs text-slate-500">작업심의 세부데이터 자동 취합 · 대시보드</div>
+              <div className="text-xs text-slate-500">로그인 없이 바로 업로드 · 최신본 자동 교체 · 대시보드</div>
             </div>
           </div>
-          <div className="flex items-center gap-3">
-            <span className="text-xs sm:text-sm text-slate-700 font-medium">{userName}</span>
-            <button onClick={handleLogout} className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg"><LogOut className="w-4 h-4" /></button>
+          <div className="flex items-center gap-2">
+            <button onClick={() => loadAll(selectedCycleId)} className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium flex items-center gap-1">
+              <RefreshCw className="w-3.5 h-3.5" />새로고침
+            </button>
+            <button onClick={handleCloseCycle} className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-medium flex items-center gap-1">
+              <Lock className="w-3.5 h-3.5" />지금 마감
+            </button>
           </div>
         </div>
       </header>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <select value={selectedCycleId} onChange={(e) => loadAll(e.target.value)} className="bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-medium">
-              {cycles.map((c) => <option key={c.id} value={c.id}>{c.title} ({c.status === 'open' ? '진행 중' : '마감'})</option>)}
-            </select>
-            <label className="bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 px-3.5 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 cursor-pointer">
-              <UploadCloud className="w-4 h-4 text-indigo-600" />
+            <input
+              type="text"
+              value={submitterName}
+              onChange={(e) => setSubmitterName(e.target.value)}
+              placeholder="제출자 이름 (비워두면 엑셀 작성자명 사용)"
+              className="border border-slate-300 rounded-lg px-3 py-2 text-sm w-64 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+            <label className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 cursor-pointer">
+              <UploadCloud className="w-4 h-4" />
               {uploading ? '업로드 중...' : '엑셀(.xlsm/.xlsx) 업로드'}
               <input type="file" accept=".xlsm,.xlsx,.xls" className="hidden" onChange={(e) => { handleFileUpload(e.target.files?.[0]); e.target.value = ''; }} />
             </label>
           </div>
-          <a href={`/api/export?cycleId=${selectedCycleId}`} className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 self-start sm:self-auto">
-            <Download className="w-4 h-4" />통합 엑셀 다운로드
-          </a>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select value={selectedCycleId} onChange={(e) => loadAll(e.target.value)} className="bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm font-medium">
+              {cycles.map((c) => <option key={c.id} value={c.id}>{c.title} ({c.status === 'open' ? '진행 중' : '마감'})</option>)}
+            </select>
+            <a href={`/api/export?cycleId=${selectedCycleId}`} className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5">
+              <Download className="w-4 h-4" />통합 엑셀 다운로드
+            </a>
+          </div>
         </div>
 
-        {uploadMsg && (
-          <div className={`rounded-xl px-4 py-3 text-sm border ${uploadMsg.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-rose-50 border-rose-200 text-rose-800'}`}>
-            {uploadMsg.text}
+        {msg && (
+          <div className={`rounded-xl px-4 py-3 text-sm border ${msg.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-rose-50 border-rose-200 text-rose-800'}`}>
+            {msg.text}
           </div>
         )}
 
@@ -157,6 +172,39 @@ export default function DashboardPage() {
                 </Pie><Tooltip /><Legend /></PieChart>
               </ResponsiveContainer>
             </div>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-semibold text-sm">제출 이력 (최신본 vs 대체됨)</h2>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th className="px-4 py-2">상태</th>
+                  <th className="px-4 py-2">제출자</th>
+                  <th className="px-4 py-2">버전</th>
+                  <th className="px-4 py-2">파일명</th>
+                  <th className="px-4 py-2">건수</th>
+                  <th className="px-4 py-2">S등급</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {subs.map((s) => (
+                  <tr key={s.id} className={s.is_latest ? 'bg-indigo-50/20' : 'text-slate-400'}>
+                    <td className="px-4 py-2 font-medium">{s.is_latest ? '최신본' : '대체됨'}</td>
+                    <td className="px-4 py-2 font-medium">{s.submitter_name}</td>
+                    <td className="px-4 py-2">v{s.version}</td>
+                    <td className="px-4 py-2 max-w-xs truncate">{s.file_name}</td>
+                    <td className="px-4 py-2">{s.row_count}건</td>
+                    <td className="px-4 py-2">{s.s_risk_count}건</td>
+                  </tr>
+                ))}
+                {!subs.length && <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-400">아직 제출된 파일이 없습니다.</td></tr>}
+              </tbody>
+            </table>
           </div>
         </div>
 
